@@ -20,12 +20,15 @@
 #pragma once
 
 #include "DesktopSocket.h"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <future>
 #include <memory>  // This is the include you need
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "ArduinoLogger.h"
 #include "RingBufferExt.h"
@@ -130,14 +133,29 @@ inline EthernetImpl Ethernet;
 
 class EthernetClient : public Client {
  private:
-  static std::vector<EthernetClient*>& active_clients() {
-    static std::vector<EthernetClient*> clients;
-    return clients;
+  // Sockets which must be closed when the program is stopped by a signal. We
+  // do not own them, so deleted clients can not leave any invalid pointers.
+  // Copies of a client share the same socket.
+  struct SocketRegistry {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<SocketImpl>> sockets;
+    size_t cleanupSize = 32;
+  };
+  static SocketRegistry& registry() {
+    // is never deleted: it might still be used by the thread which is
+    // processing the signals
+    static SocketRegistry* result = new SocketRegistry();
+    return *result;
   }
+  // This is called from a separate thread while the sketch is still running:
+  // so we only end the connections. The process ends right afterwards, which
+  // releases the sockets.
   static void cleanupAll(int sig) {
-    for (auto* client : active_clients()) {
-      if (client) {
-        client->stop();
+    std::lock_guard<std::mutex> lock(registry().mutex);
+    for (auto& entry : registry().sockets) {
+      std::shared_ptr<SocketImpl> socket = entry.lock();
+      if (socket && socket->fd() != INVALID_SOCKET_HANDLE) {
+        ::shutdown(socket->fd(), SHUT_RDWR);
       }
     }
   }
@@ -149,7 +167,6 @@ class EthernetClient : public Client {
     readBuffer = RingBufferExt(bufferSize);
     writeBuffer = RingBufferExt(bufferSize);
     registerCleanup();
-    active_clients().push_back(this);
   }
   EthernetClient(std::shared_ptr<SocketImpl> sock, int bufferSize = 256, long timeout = ETHERNET_DEFAULT_READ_TIMEOUT) {
     if (sock) {
@@ -160,8 +177,7 @@ class EthernetClient : public Client {
       p_sock = sock;
       is_connected = p_sock->connected();
       registerCleanup();
-      active_clients().push_back(this);
-    }
+      }
   }
   EthernetClient(int socket) {
     setTimeout(ETHERNET_DEFAULT_READ_TIMEOUT);
@@ -483,13 +499,25 @@ class EthernetClient : public Client {
     return IPAddress(serv_addr4.sin_addr.s_addr);
   }
 
+  // makes sure that the socket is closed when the program is stopped
   void registerCleanup() {
-    static bool signal_registered = false;
-    if (!signal_registered) {
+    static std::once_flag signal_registered;
+    std::call_once(signal_registered, [] {
       SignalHandler::registerHandler(SIGINT, cleanupAll);
       SignalHandler::registerHandler(SIGTERM, cleanupAll);
-      signal_registered = true;
+    });
+    std::lock_guard<std::mutex> lock(registry().mutex);
+    auto& sockets = registry().sockets;
+    // remove the entries of the deleted clients from time to time
+    if (sockets.size() >= registry().cleanupSize) {
+      sockets.erase(std::remove_if(sockets.begin(), sockets.end(),
+                                   [](const std::weak_ptr<SocketImpl>& entry) {
+                                     return entry.expired();
+                                   }),
+                    sockets.end());
+      registry().cleanupSize = std::max<size_t>(32, sockets.size() * 2);
     }
+    sockets.push_back(p_sock);
   }
 
   // determines the local socket address
