@@ -129,6 +129,17 @@ size_t SocketImpl::available() {
   return bytes;
 }
 
+bool SocketImpl::waitForData(unsigned long timeout_ms) {
+  ensureSocketRuntime();
+  if (sock == INVALID_SOCKET_HANDLE) return false;
+  fd_set readfds;
+  FD_ZERO(&readfds);
+  FD_SET(sock, &readfds);
+  timeval timeout{static_cast<long>(timeout_ms / 1000),
+                   static_cast<long>((timeout_ms % 1000) * 1000)};
+  return select(0, &readfds, nullptr, nullptr, &timeout) > 0;
+}
+
 int SocketImpl::read(uint8_t *buffer, size_t length) {
   ensureSocketRuntime();
   if (sock == INVALID_SOCKET_HANDLE) {

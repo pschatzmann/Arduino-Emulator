@@ -6,10 +6,12 @@
 #include <unity.h>
 
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -314,6 +316,54 @@ void test_tcp_loopback() {
   server.stop();
 }
 
+void test_tcp_read_wait() {
+  EthernetServer server(39085);
+  server.begin();
+  EthernetClient client;
+  TEST_ASSERT_EQUAL(1, client.connect("127.0.0.1", 39085));
+  EthernetClient accepted = server.available();
+  TEST_ASSERT_TRUE(accepted);
+  client.setTimeout(1000);
+  uint8_t data[4] = {0};
+
+  // delayed data is provided when it arrives and not after a fixed delay
+  for (bool use_available : {false, true}) {
+    std::thread sender([&accepted]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      accepted.write(reinterpret_cast<const uint8_t*>("ping"), 4);
+    });
+    const unsigned long start = millis();
+    const int count = use_available ? client.available() : client.read(data, 4);
+    const unsigned long elapsed = millis() - start;
+    sender.join();
+    TEST_ASSERT_EQUAL(4, count);
+    TEST_ASSERT_TRUE(elapsed < 150);
+    if (use_available) TEST_ASSERT_EQUAL(4, client.read(data, 4));
+    TEST_ASSERT_EQUAL_MEMORY("ping", data, 4);
+  }
+
+  // w/o data we wait for the indicated timeout
+  for (unsigned long timeout : {0UL, 50UL}) {
+    client.setTimeout(timeout);
+    unsigned long start = millis();
+    TEST_ASSERT_EQUAL(0, client.read(data, 4));
+    TEST_ASSERT_EQUAL(0, client.available());
+    const unsigned long elapsed = millis() - start;
+    TEST_ASSERT_TRUE(elapsed + 4 >= 2 * timeout);
+    TEST_ASSERT_TRUE(elapsed < 2 * timeout + 150);
+  }
+
+  // the end of the connection is reported immediately
+  client.setTimeout(1000);
+  accepted.stop();
+  const unsigned long start = millis();
+  TEST_ASSERT_EQUAL(0, client.available());
+  TEST_ASSERT_EQUAL(-1, client.read(data, 4));
+  TEST_ASSERT_TRUE(millis() - start < 500);
+  TEST_ASSERT_FALSE(client.connected());
+  server.stop();
+}
+
 void test_client_local_ip_unconnected() {
   EthernetClient client;
   TEST_ASSERT_EQUAL_STRING("0.0.0.0", client.localIP().toString().c_str());
@@ -440,6 +490,7 @@ void setup_test() {
   RUN_TEST(test_udp_single_byte_read_of_high_values);
   RUN_TEST(test_udp_parse_packet_discards_unread_data);
   RUN_TEST(test_tcp_loopback);
+  RUN_TEST(test_tcp_read_wait);
   RUN_TEST(test_client_local_ip_unconnected);
   RUN_TEST(test_tcp_connect_refused);
 #if !defined(_WIN32)

@@ -314,11 +314,12 @@ class EthernetClient : public Client {
     if (readBuffer.available() > 0) {
       return readBuffer.available();
     }
-    unsigned long timeout = millis() + getTimeout();
     int result = p_sock->available();
-    while (result <= 0 && millis() < timeout) {
-      delay(200);
+    unsigned long start = millis();
+    while (result <= 0 && waitForData(start)) {
       result = p_sock->available();
+      // e.g. an incomplete TLS record: prevent a busy loop
+      if (result <= 0) delay(1);
     }
     return result;
   }
@@ -380,12 +381,12 @@ class EthernetClient : public Client {
 
   int read(uint8_t* buffer, size_t len) override {
     Logger.debug(WIFICLIENT, "read");
-    int result = 0;
-    unsigned long timeout = millis() + getTimeout();
-    result = p_sock->read(buffer, len);
-    while (result == 0 && millis() < timeout) {
-      delay(200);
+    int result = p_sock->read(buffer, len);
+    unsigned long start = millis();
+    while (result == 0 && len > 0 && waitForData(start)) {
       result = p_sock->read(buffer, len);
+      // e.g. an incomplete TLS record: prevent a busy loop
+      if (result == 0) delay(1);
     }
 
     char lenStr[16];
@@ -430,6 +431,14 @@ class EthernetClient : public Client {
   bool is_connected = false;
   IPAddress address{0, 0, 0, 0};
   uint16_t port = 0;
+
+  // Waits for data for the rest of the read timeout which began at start:
+  // returns false if the time is over or if there is no connection
+  bool waitForData(unsigned long start) {
+    unsigned long timeout = getTimeout();
+    unsigned long elapsed = millis() - start;
+    return elapsed < timeout && p_sock->waitForData(timeout - elapsed);
+  }
 
   // Runs on the calling thread (timeout_ms < 0) or on a background thread
   // (timeout_ms >= 0, see resolveHostname()) - must not touch `this`.

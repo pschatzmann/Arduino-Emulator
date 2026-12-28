@@ -55,6 +55,9 @@ class SocketImpl {
   virtual size_t write(const uint8_t* str, size_t len);
   // provides the available bytes
   virtual size_t available();
+  // waits until there is something to read or the peer has closed the
+  // connection: returns false after the timeout or if there is no connection
+  virtual bool waitForData(unsigned long timeout_ms);
   // direct read
   virtual int read(uint8_t* buffer, size_t len);
   // peeks one character

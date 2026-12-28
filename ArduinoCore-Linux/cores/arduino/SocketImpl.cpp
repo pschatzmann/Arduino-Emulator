@@ -28,12 +28,14 @@
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <cerrno>
+#include <climits>
 #ifdef __APPLE__
 #include <net/route.h>
 #include <sys/sysctl.h>
@@ -228,6 +230,19 @@ size_t SocketImpl::available() {
   sprintf(msg, "%d", bytes_available);
   Logger.debug(SOCKET_IMPL, "available->", msg);
   return bytes_available;
+}
+
+// waits for data (or the end of the connection) w/o any fixed delay
+bool SocketImpl::waitForData(unsigned long timeout_ms) {
+  if (sock < 0) return false;
+  pollfd entry{};
+  entry.fd = sock;
+  entry.events = POLLIN;
+  int timeout = timeout_ms > INT_MAX ? INT_MAX : static_cast<int>(timeout_ms);
+  int result = ::poll(&entry, 1, timeout);
+  // interrupted by a signal: the caller checks the remaining time
+  if (result < 0) return errno == EINTR;
+  return result > 0;
 }
 
 // direct read
